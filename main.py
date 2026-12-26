@@ -51,7 +51,7 @@ def main():
     # sees about one in eight.
     kinds = bytearray(3 << 21)
 
-    def fill(k):
+    def fill(k, kinds=kinds, high=high, low=low, rows=rows):  # so they stay plain locals of main
         n = k >> 5
         i = 3840 * high[n] + 32 * low[n]
         n *= 32
@@ -72,6 +72,8 @@ def main():
     for z in cells:
         for i, q in enumerate(near[z]):
             side = 5 * q + near[q].index(z)
+            ways = turns[side], turns[side + 80]  # from there on, and with the other reading tight
+            tight, other = falls[q], falls[flip[q]]
             plain, mirror = [None], [None]
             one = z ^ q
             two = flip[z] ^ flip[q]
@@ -83,17 +85,15 @@ def main():
                 d = one << SHIFT[k] | away
                 e = two << SHIFT[m] | away
                 h += 3
-                plain.append((g, d, (h, e, side, change)))
-                mirror.append((h, e, (g, d, side + 80, change)))
-            plain = q, falls[q], falls[flip[q]], plain
-            mirror = q, falls[flip[q]], falls[q], mirror
+                plain.append((g, d, tight, (h, e, other, *ways, change)))
+                mirror.append((h, e, other, (g, d, tight, *ways[::-1], change)))
             for p in range(5):
                 if p != i:
-                    turns[5 * z + p].append(plain)
-                    turns[5 * z + p + 80].append(mirror)
+                    turns[5 * z + p].append((q, plain))
+                    turns[5 * z + p + 80].append((q, mirror))
             if near[q][0] == z:
-                turns[160 + q].append(plain)
-                turns[176 + q].append(mirror)
+                turns[160 + q].append((q, plain))
+                turns[176 + q].append((q, mirror))
 
     folder = os.environ.get('MAKEFUN_INPUT_DIR', '/input')
     name = next(n for n in os.listdir(folder) if n.endswith('.in'))
@@ -113,7 +113,7 @@ def main():
             w = 160 + z
             z = near[z][0]
             board = board[:16].translate(swap[board[z]]) + b'\x10'
-        # A node: the six places, moves made, board, w, slack. The slack is how far the
+        # A node: the six places, moves made, board, ways on, slack. The slack is how far the
         # looser reading lies below the tight one, in steps of two moves.
         node = []
         slack = 0
@@ -131,12 +131,12 @@ def main():
                 node.append(k | ODD * (excess & 1))
         if slack > 0:
             w += 80 if w < 80 else 16
-        stack = [node + [made, board, w, abs(slack)]]
+        stack = [node + [made, board, turns[w], abs(slack)]]
         wait = []
         if made:  # the way back to where it started early is two moves longer: next layer
             w = 5 * z + near[z].index(w % 16) + 80 * (slack > 0)
-            wait = [node + [1, board[:16] + b'\x11', w, abs(slack)]]
-        later = [[] for _ in range(99)]
+            wait = [node + [1, board[:16] + b'\x11', turns[w], abs(slack)]]
+        opened = []
         seen = {goal}
         ripe = []
         while True:
@@ -148,15 +148,14 @@ def main():
                         break
                     continue
                 seen.add(board)
-                made = node[6]
-                later[made].append(node)
-                made += 2
+                opened.append(node)
+                made = node[6] + 2
                 left = node[9]
-                for q, tight, other, moves in turns[node[8]]:
-                    g, d, rest = moves[board[q]]
+                for q, moves in node[8]:
+                    g, d, tight, rest = moves[board[q]]
                     k = node[g] ^ d
                     if tight[kinds[k] or fill(k)]:
-                        h, e, w, change = rest
+                        h, e, other, ways, _, change = rest
                         m = node[h] ^ e
                         if other[kinds[m] or fill(m)]:
                             slack = left
@@ -169,12 +168,12 @@ def main():
                         too = node[h]
                         node[g] = k  # until its ways on are done
                         node[h] = m
-                        for q, tight, other, moves in turns[w]:
+                        for q, moves in ways:
                             t = board[q]
-                            i, d, rest = moves[t]
+                            i, d, tight, rest = moves[t]
                             k = node[i] ^ d
                             if tight[kinds[k] or fill(k)]:
-                                j, e, w, _ = rest
+                                j, e, other, ways, _, _ = rest
                                 m = node[j] ^ e
                                 if other[kinds[m] or fill(m)]:
                                     fresh = node[:]
@@ -189,7 +188,7 @@ def main():
                                 fresh[j] = m
                                 fresh[6] = made
                                 fresh[7] = board.translate(change[t])
-                                fresh[8] = w
+                                fresh[8] = ways
                                 stack.append(fresh)
                         node[g] = was
                         node[h] = too
@@ -198,8 +197,8 @@ def main():
                 board = node[7]
                 more = len(node) - 9  # layers since it was opened
                 again = False
-                for q, tight, other, moves in turns[node[8]]:
-                    g, d, (h, e, w, change) = moves[board[q]]
+                for q, moves in node[8]:
+                    g, d, tight, (h, e, other, ways, _, change) = moves[board[q]]
                     was = node[g]
                     too = node[h]
                     k = was ^ d
@@ -214,9 +213,9 @@ def main():
                         b -= 1
                     node[g] = k
                     node[h] = m
-                    for q, tight, other, moves in turns[w]:
+                    for q, moves in ways:
                         t = board[q]
-                        i, d, rest = moves[t]
+                        i, d, tight, rest = moves[t]
                         k = node[i] ^ d
                         x = a
                         if not tight[kinds[k] or fill(k)]:
@@ -227,7 +226,7 @@ def main():
                             x -= 1
                         elif x and b > 1:
                             continue  # done before
-                        j, e, w, _ = rest
+                        j, e, other, ways, swapped, _ = rest
                         m = node[j] ^ e
                         y = b
                         if not other[kinds[m] or fill(m)]:
@@ -243,18 +242,17 @@ def main():
                         fresh[j] = m
                         fresh[6] += 2
                         fresh[7] = board.translate(change[t])
-                        if x:  # the other reading is the tight one now
-                            w += 80 if w < 80 else -80
-                        fresh[8] = w
+                        fresh[8] = swapped if x else ways  # with x left, the other reading is tight
                         fresh[9] = x or y
                         stack.append(fresh)
                     node[g] = was
                     node[h] = too
                 if again:
-                    later[node[6]].append(node + [None])
+                    opened.append(node + [None])
             else:  # next layer, two moves longer, the nodes nearest home first
-                ripe = [node for nodes in later for node in nodes]
-                later = [[] for _ in range(99)]
+                ripe = opened
+                ripe.sort(key=lambda node: node[6])
+                opened = []
                 stack = wait
                 wait = []
         answers.append(node[6])
