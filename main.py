@@ -153,3 +153,4 @@ def main():
 
 gc.disable()  # nothing here is a cycle, and the run is short
 main()
+os._exit(0)  # the answers are written and closed; do not tidy up memory object by object
