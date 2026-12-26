@@ -8,54 +8,43 @@ exactly one, up or down, so the parity of the excess over the plain steps is all
 import gc
 import os
 
-# The place of a pattern: 4 bits for the cell of its inner tile, one bit set when the
-# excess is odd, 4 bits each for the cells of the outer tiles, then the group.
-ODD = 16
-SHIFT = 0, 5, 9, 13, 17
+# The place of a pattern: 4 bits each for the cells of its tiles, then the group. With an odd
+# excess it is counted from the end of the list of places, that is below 0.
+ODD = -1 << 22
+HIGH = 3 << 20  # where the parts of the tables are in that list
+LOW = HIGH + 196608
+ROWS = LOW + 196608
+LEAST = ROWS + 483328
+KINDS = LEAST + 120832
 
 
 def main():
+    # The kind of each pattern by its place, 0 while not known, and behind the three groups
+    # the text of the tables.
+    kinds = bytearray(-ODD)
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tables.txt'), 'rb', 0) as f:
-        text = f.read()
+        at = HIGH
+        while size := f.readinto(memoryview(kinds)[at:]):
+            at += size
     groups = (1, 2, 3, 6, 7), (13, 5, 9, 10, 14), (4, 8, 11, 12, 15)  # inner tile first
     cells = range(16)
     flip = [c % 4 * 4 + c // 4 for c in cells]  # the cell a cell is mirrored to
     part = {t: (g, k) for g, group in enumerate(groups) for k, t in enumerate(group)}
 
-    # Numbers 0 to 119 are written as the characters 1 to 127 that end no line. HIGH gets the
-    # number of its group's first block added, so that one number finds the row.
-    back = [*range(-1, 9), *[0] * 4, *range(9, 23), *[0] * 3, *range(23, 120), *[0] * 128]
-    first = 0, 90, 162
-    high = b''.join([text[i << 16:i + 1 << 16].translate(bytes([c + n & 255 for c in back]))
-                     for i, n in enumerate(first)])
-    low = text[196608:393216].translate(bytes([c & 255 for c in back]))
-    # A row: the kinds for the 16 cells of the inner tile, then the same with 128 added.
-    rows = bytearray(906240)
-    raised = bytes(range(128, 256)) * 2
-    for n, blocks in zip(first, (90, 72, 74)):
-        size = 120 * blocks
-        for c in cells:
-            i = 393216 + 1920 * n + size * c
-            some = text[i:i + size]
-            i = 3840 * n
-            rows[i + c:i + 32 * size:32] = some
-            rows[i + c + 16:i + 32 * size:32] = some.translate(raised)
-    least = 846336
-    parity = [text[i:i + 128] for i in range(len(text) - 4096, len(text) - 2048, 128)]
-    # falls[q][kind]: with the blank on q, is the parity what it must be if the distance fell
-    even = bytes([c == 50 for c in range(256)])
-    odd = bytes([c == 51 for c in range(256)])
-    falls = [tuple(p.translate(even) + p.translate(odd)) for p in parity]
+    # odd[q][kind]: is the excess odd with the blank on q
+    odd = [tuple([c == 51 for c in kinds[i:i + 128]]) for i in range(KINDS, KINDS + 2048, 128)]
+    # Where the blocks of rows are, by group and character: numbers from 0 are written as the
+    # characters from 1 that end no line.
+    marks = [*range(1, 10), *range(14, 28), *range(31, 98)]
+    blocks = [dict(zip(marks, range(ROWS + 2048 * n, LEAST, 2048))) for n in (0, 90, 162)]
 
-    # The kind of a pattern by its place. Rows are copied in when first asked for: a search
-    # sees about one in eight.
-    kinds = bytearray(3 << 21)
-
-    def fill(k, kinds=kinds, high=high, low=low, rows=rows):  # so they stay plain locals of main
-        n = k >> 5
-        i = 3840 * high[n] + 32 * low[n]
-        n *= 32
-        kinds[n:n + 32] = rows[i:i + 32]
+    # Rows are copied to their places when first asked for: a search sees about one in eight.
+    def fill(k, kinds=kinds, blocks=blocks):  # given here to stay plain locals of main
+        k &= -ODD - 1
+        n = k >> 4
+        i = blocks[n >> 16][kinds[HIGH + n]] + 16 * kinds[LOW + n]
+        n *= 16
+        kinds[n:n + 16] = kinds[i:i + 16]
         return kinds[k]
 
     near = [[q for q in (z - 4, z - 1, z + 1, z + 4)
@@ -73,7 +62,7 @@ def main():
         for i, q in enumerate(near[z]):
             side = 5 * q + near[q].index(z)
             ways = turns[side], turns[side + 80]  # from there on, and with the other reading tight
-            tight, other = falls[q], falls[flip[q]]
+            tight, other = odd[q], odd[flip[q]]
             plain, mirror = [None], [None]
             one = z ^ q
             two = flip[z] ^ flip[q]
@@ -82,8 +71,8 @@ def main():
             for g, k, h, m, x, y, change in tiles:  # on this line or on the far side of it
                 home = x if across else y
                 away = ODD if (home >= line if q > z else home <= line) else 0
-                d = one << SHIFT[k] | away
-                e = two << SHIFT[m] | away
+                d = one << 4 * k | away
+                e = two << 4 * m | away
                 h += 3
                 plain.append((g, d, tight, (h, e, other, *ways, change)))
                 mirror.append((h, e, other, (g, d, tight, *ways[::-1], change)))
@@ -119,16 +108,19 @@ def main():
         slack = 0
         for mirrored in (0, 1):
             for g, group in enumerate(groups):
-                k = g << 21
-                for t, shift in zip(group, SHIFT):
-                    k |= (flip[board.index(flip[t - 1] + 1)] if mirrored else board.index(t)) << shift
-                n = k >> 5
-                i = first[g] * 15 + (k & 15) * (90, 72, 74)[g] + high[n]
-                excess = text[least + i // 3 * 120 + low[n]] - 32 >> 2 * (i % 3) & 3
-                if (excess ^ parity[flip[z] if mirrored else z][fill(k)]) & 1:
-                    excess += 1
+                k = g << 20
+                for i, t in enumerate(group):
+                    k |= (flip[board.index(flip[t - 1] + 1)] if mirrored else board.index(t)) << 4 * i
+                n = k >> 4
+                i = blocks[g][kinds[HIGH + n]] + 16 * kinds[LOW + n] + (k & 15) - ROWS
+                excess = (kinds[LEAST + i // 4] - 32) // 3 ** (i % 4) % 3
+                if odd[flip[z] if mirrored else z][fill(k)]:
+                    excess |= 1  # the least that is odd
+                    k |= ODD
+                elif excess == 1:
+                    excess = 2
                 slack += excess if mirrored else -excess
-                node.append(k | ODD * (excess & 1))
+                node.append(k)
         if slack > 0:
             w += 80 if w < 80 else 16
         stack = [node + [made, board, turns[w], abs(slack)]]
@@ -154,10 +146,10 @@ def main():
                 for q, moves in node[8]:
                     g, d, tight, rest = moves[board[q]]
                     k = node[g] ^ d
-                    if tight[kinds[k] or fill(k)]:
+                    if tight[kinds[k] or fill(k)] is (k < 0):
                         h, e, other, ways, _, change = rest
                         m = node[h] ^ e
-                        if other[kinds[m] or fill(m)]:
+                        if other[kinds[m] or fill(m)] is (m < 0):
                             slack = left
                         elif left:
                             slack = left - 1
@@ -172,10 +164,10 @@ def main():
                             t = board[q]
                             i, d, tight, rest = moves[t]
                             k = node[i] ^ d
-                            if tight[kinds[k] or fill(k)]:
+                            if tight[kinds[k] or fill(k)] is (k < 0):
                                 j, e, other, ways, _, _ = rest
                                 m = node[j] ^ e
-                                if other[kinds[m] or fill(m)]:
+                                if other[kinds[m] or fill(m)] is (m < 0):
                                     fresh = node[:]
                                     fresh[9] = slack
                                 elif slack:
@@ -205,10 +197,10 @@ def main():
                     m = too ^ e
                     a = more  # how often each reading may still rise
                     b = more + node[9]
-                    if not tight[kinds[k] or fill(k)]:
+                    if tight[kinds[k] or fill(k)] is not (k < 0):
                         k ^= ODD
                         a -= 1
-                    if not other[kinds[m] or fill(m)]:
+                    if other[kinds[m] or fill(m)] is not (m < 0):
                         m ^= ODD
                         b -= 1
                     node[g] = k
@@ -218,7 +210,7 @@ def main():
                         i, d, tight, rest = moves[t]
                         k = node[i] ^ d
                         x = a
-                        if not tight[kinds[k] or fill(k)]:
+                        if tight[kinds[k] or fill(k)] is not (k < 0):
                             if not x:
                                 again = True
                                 continue
@@ -229,7 +221,7 @@ def main():
                         j, e, other, ways, swapped, _ = rest
                         m = node[j] ^ e
                         y = b
-                        if not other[kinds[m] or fill(m)]:
+                        if other[kinds[m] or fill(m)] is not (m < 0):
                             if not y:
                                 again = True
                                 continue
