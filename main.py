@@ -18,15 +18,18 @@ def main():
     flip = [c % 4 * 4 + c // 4 for c in cells]  # the cell a cell is mirrored to
     part = {t: (g, k) for g, group in enumerate(groups) for k, t in enumerate(group)}
 
-    high, low = text[:196608], text[196608:393216]
+    # Numbers 0 to 119 are written as the characters 1 to 127 that end no line.
+    back = bytes([0, *range(9)]) + bytes(4) + bytes(range(9, 23)) + bytes(3) + bytes(range(23, 120)) + bytes(128)
+    places = text[:393216].translate(back)
+    high, low = places[:196608], places[196608:]
     at = 393216
     rows = []
     first = []  # number of the first block of each group's rows
-    for blocks in (85, 68, 70):
-        first.append((at - 393216) // 128)
-        rows.append([[b''] + [text[i:i + 128] for i in range(a, a + blocks * 128, 128)]
-                     for a in range(at, at + blocks * 2048, blocks * 128)])
-        at += blocks * 2048
+    for blocks in (90, 72, 74):
+        first.append((at - 393216) // 120)
+        rows.append([[text[i:i + 120] for i in range(a, a + blocks * 120, 120)]
+                     for a in range(at, at + blocks * 1920, blocks * 120)])
+        at += blocks * 1920
     least = at
     at = len(text) - 4096
     parity = [text[i:i + 128] for i in range(at, at + 4096, 128)]
@@ -78,8 +81,8 @@ def main():
                 n = 65536 * g + where[1] + 16 * where[2] + 256 * where[3] + 4096 * where[4]
                 r = rows[g][where[0]]
                 odd = parity[flip[z] if mirrored else z][r[high[n]][low[n]]]
-                b = first[g] + where[0] * (len(r) - 1) + high[n] - 1
-                excess = (text[least + b // 3 * 128 + low[n]] - 1) // 5 ** (b % 3) % 5
+                b = first[g] + where[0] * len(r) + high[n]
+                excess = text[least + b // 3 * 120 + low[n]] - 32 >> 2 * (b % 3) & 3
                 if (excess ^ odd) & 1:
                     excess += 1
                 loose += excess if mirrored else -excess

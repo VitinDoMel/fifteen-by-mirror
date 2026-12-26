@@ -5,14 +5,15 @@ group and every region the blank can be in, the parity of the excess: how far th
 distance (see patterns.py) lies above the plain steps home, halved. A move changes
 the distance by exactly one, so the parity tells which way it went.
 
-How it is laid out, all in characters 1 to 127, read in place with no unpacking:
+How it is laid out, as one line: numbers are written as the 120 characters of SAFE.
   HIGH, LOW  per group 65,536 characters each, indexed by the cells of the four outer
              tiles (4 bits each): the number of a row, as block HIGH, place LOW
-  ROWS       per group and cell of the inner tile, blocks of 128 characters: the kind
+  ROWS       per group and cell of the inner tile, blocks of 120 characters: the kind
              of the pattern, that is its parity for each cell the blank may be on
-  LEAST      the blocks of ROWS again, three to a block as base 5 digits: the least excess
-  KINDS      32 rows of 128: the parity a kind has with the blank on a cell (2 or 3),
-             plain for 16 cells, then flipped for 16 cells
+  LEAST      the blocks of ROWS again, three to a block, 2 bits each above character 32:
+             the least excess, or 3 if it is more (a lower bound is all the start needs)
+  KINDS      32 rows of 128, indexed by the character of a kind: the parity it has with
+             the blank on a cell ('2' or '3'), plain for 16 cells, then flipped for 16
 Rows that agree wherever the tiles and the blank can be are kept once.
 """
 import os
@@ -24,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from patterns import distances, steps_home
 
 GROUPS = ((1, 2, 3, 6, 7), (13, 5, 9, 10, 14), (4, 8, 11, 12, 15))  # inner tile first
+SAFE = bytes(c for c in range(1, 128) if c not in (10, 11, 12, 13, 28, 29, 30))  # none of them ends a line
 
 
 def rows_of(tiles):
@@ -94,35 +96,36 @@ def main():
         everything = list(pool.map(rows_of, GROUPS))
         kinds = kinds_of(Counter(cell for rows in everything for row in rows.values() for cell in cells(*row[:2])))
         print('kinds', len(kinds), flush=True)
-        assert len(kinds) <= 127
+        assert len(kinds) <= len(SAFE)
         merged = list(pool.map(merge, everything, [kinds] * 3))
     print('rows', [len(kept) for kept, _ in merged])
     high, low, planes, least = bytearray(), bytearray(), bytearray(), []
     for kept, number in merged:
-        high += bytes(number.get(outer, 0) // 127 + 1 for outer in range(65536))
-        low += bytes(number.get(outer, 0) % 127 + 1 for outer in range(65536))
-        blocks = -(-len(kept) // 127)
+        high += bytes(SAFE[number.get(outer, 0) // 120] for outer in range(65536))
+        low += bytes(SAFE[number.get(outer, 0) % 120] for outer in range(65536))
+        blocks = -(-len(kept) // 120)
         print('blocks', blocks)
         for inner in range(16):
-            plane, lows = bytearray(b'\1' * 128 * blocks), bytearray(128 * blocks)
+            plane, lows = bytearray(SAFE[:1] * 120 * blocks), bytearray(120 * blocks)
             for i, (care, a, b, c) in enumerate(kept):
                 mask, bits = cells(care, a)[inner]
                 if mask:
-                    at = i // 127 * 128 + i % 127 + 1
-                    plane[at] = next(k for k, (_, bits2) in enumerate(kinds) if not (bits ^ bits2) & mask) + 1
-                    lows[at] = min(4, min((a >> s & 1) + 2 * (b >> s & 1) + 4 * (c >> s & 1)
-                                          for s in range(16 * inner, 16 * inner + 16) if care >> s & 1))
+                    plane[i] = SAFE[next(k for k, (_, bits2) in enumerate(kinds) if not (bits ^ bits2) & mask)]
+                    lows[i] = min(3, min((a >> s & 1) + 2 * (b >> s & 1) + 4 * (c >> s & 1)
+                                         for s in range(16 * inner, 16 * inner + 16) if care >> s & 1))
             planes += plane
-            least += [lows[i:i + 128] for i in range(0, len(lows), 128)]
+            least += [lows[i:i + 120] for i in range(0, len(lows), 120)]
     text = high + low + planes
-    least += [bytes(128)] * (-len(least) % 3)
+    least += [bytes(120)] * (-len(least) % 3)
     for i in range(0, len(least), 3):
-        text += bytes(1 + x + 5 * y + 25 * z for x, y, z in zip(*least[i:i + 3]))
+        text += bytes(32 + x + 4 * y + 16 * z for x, y, z in zip(*least[i:i + 3]))
     for flip in (0, 1):
         for blank in range(16):
-            row = [2 | bits >> blank & 1 ^ flip for _, bits in kinds]
-            text += bytes([2] + row + [2] * (127 - len(row)))
-    assert 0 < min(text) and max(text) < 128
+            row = bytearray(b'2' * 128)
+            for k, (_, bits) in enumerate(kinds):
+                row[SAFE[k]] = ord('2') | bits >> blank & 1 ^ flip
+            text += row
+    assert set(text) <= set(SAFE) and len(text.decode().splitlines()) == 1
     print('bytes', len(text))
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tables.txt'), 'wb') as f:
         f.write(text)
