@@ -15,7 +15,7 @@ SHIFT = 0, 5, 9, 13, 17
 
 
 def main():
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tables.txt'), 'rb') as f:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tables.txt'), 'rb', 0) as f:
         text = f.read()
     groups = (1, 2, 3, 6, 7), (13, 5, 9, 10, 14), (4, 8, 11, 12, 15)  # inner tile first
     cells = range(16)
@@ -61,28 +61,30 @@ def main():
     near = [[q for q in (z - 4, z - 1, z + 1, z + 4)
              if 0 <= q < 16 and (q % 4 == z % 4 or q // 4 == z // 4)] for z in cells]
     # Boards are 16 tiles and a mark, which is 16 on a board no way may lead to, else 17.
-    swap = [bytes([t if c == 0 else 0 if c == t else c + (c == 16) for c in range(256)]) for t in cells]
+    swap = [bytes.maketrans(bytes([0, t, 16]), bytes([t, 0, 17])) for t in cells]
     swaps = [[one.translate(two) for two in swap] for one in swap]  # two moves in one
 
     # turns[w]: the ways on for the blank, w = 80 * (is the mirror the tight reading) + 5 * cell
     # + side it came from. The tight reading is the larger one, and is looked at first.
     # From 160 + cell and 176 + cell the only way is to that cell, from the first one near it.
     turns = [[] for _ in range(192)]
+    tiles = [(*part[t], *part[flip[t - 1] + 1], (t - 1) % 4, (t - 1) // 4, swaps[t]) for t in range(1, 16)]
     for z in cells:
         for i, q in enumerate(near[z]):
             side = 5 * q + near[q].index(z)
             plain, mirror = [None], [None]
-            for home in range(15):
-                if z // 4 == q // 4:
-                    away = abs(home % 4 - z % 4) > abs(home % 4 - q % 4)
-                else:
-                    away = abs(home // 4 - z // 4) > abs(home // 4 - q // 4)
-                g, k = part[home + 1]
-                h, m = part[flip[home] + 1]
-                d = (z ^ q) << SHIFT[k] | ODD * away
-                e = (flip[z] ^ flip[q]) << SHIFT[m] | ODD * away
-                plain.append((g, d, (h + 3, e, side, swaps[home + 1])))
-                mirror.append((h + 3, e, (g, d, side + 80, swaps[home + 1])))
+            one = z ^ q
+            two = flip[z] ^ flip[q]
+            across = z // 4 == q // 4
+            line = q % 4 if across else q // 4  # a tile from here goes away if its home is
+            for g, k, h, m, x, y, change in tiles:  # on this line or on the far side of it
+                home = x if across else y
+                away = ODD if (home >= line if q > z else home <= line) else 0
+                d = one << SHIFT[k] | away
+                e = two << SHIFT[m] | away
+                h += 3
+                plain.append((g, d, (h, e, side, change)))
+                mirror.append((h, e, (g, d, side + 80, change)))
             plain = q, falls[q], falls[flip[q]], plain
             mirror = q, falls[flip[q]], falls[q], mirror
             for p in range(5):
@@ -95,7 +97,7 @@ def main():
 
     folder = os.environ.get('MAKEFUN_INPUT_DIR', '/input')
     name = next(n for n in os.listdir(folder) if n.endswith('.in'))
-    with open(os.path.join(folder, name), 'rb') as f:
+    with open(os.path.join(folder, name), 'rb', 0) as f:
         given = bytes(map(int, f.read().split()))
     goal = bytes([*range(1, 16), 0, 17])
     answers = []
@@ -258,7 +260,7 @@ def main():
         answers.append(node[6])
 
     folder = os.environ.get('MAKEFUN_OUTPUT_DIR', '/output')
-    with open(os.path.join(folder, name[:-3] + '.out'), 'wb') as f:
+    with open(os.path.join(folder, name[:-3] + '.out'), 'wb', 0) as f:
         f.write(''.join(f'{n}\n' for n in answers).encode())
 
 
