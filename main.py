@@ -8,10 +8,13 @@ exactly one, up or down, so the parity of the excess over the plain steps is all
 import gc
 import os
 
+# The place of a pattern: 4 bits for the cell of each tile, the inner one lowest, then the
+# group, then one bit set when the excess is odd.
+ODD = 1 << 22
+
 
 def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    with open(os.path.join(here, 'tables.txt'), 'rb') as f:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tables.txt'), 'rb') as f:
         text = f.read()
     groups = (1, 2, 3, 6, 7), (13, 5, 9, 10, 14), (4, 8, 11, 12, 15)  # inner tile first
     cells = range(16)
@@ -20,131 +23,162 @@ def main():
 
     # Numbers 0 to 119 are written as the characters 1 to 127 that end no line.
     back = bytes([0, *range(9)]) + bytes(4) + bytes(range(9, 23)) + bytes(3) + bytes(range(23, 120)) + bytes(128)
-    places = text[:393216].translate(back)
-    high, low = places[:196608], places[196608:]
+    numbers = bytearray(393216)
+    numbers[::2] = text[196608:393216].translate(back)
+    numbers[1::2] = text[:196608].translate(back)
+    numbers = memoryview(numbers).cast('H')  # 256 * HIGH + LOW
+    row = []
+    first = []
     at = 393216
-    rows = []
-    first = []  # number of the first block of each group's rows
-    for blocks in (90, 72, 74):
-        first.append((at - 393216) // 120)
-        rows.append([[text[i:i + 120] for i in range(a, a + blocks * 120, 120)]
-                     for a in range(at, at + blocks * 1920, blocks * 120)])
-        at += blocks * 1920
+    for count in (10709, 8610, 8786):
+        rows = []
+        for a in range(at, at + 16 * count, 1920):
+            rows += [text[i:i + 16] for i in range(a, a + 1920, 16)]
+            rows += [b''] * 136
+        row.append(rows.__getitem__)
+        first.append(at)
+        at += 16 * count
     least = at
-    at = len(text) - 4096
-    parity = [text[i:i + 128] for i in range(at, at + 4096, 128)]
+    parity = [text[i:i + 128] for i in range(len(text) - 2048, len(text), 128)]
+    # falls[q][kind]: with the blank on q, is the parity what it must be if the distance fell
+    even = bytes(c == 50 for c in range(256))
+    odd = bytes(c == 51 for c in range(256))
+    falls = [tuple(p.translate(even) + p.translate(odd)) for p in parity]
 
-    # turns[w]: the moves open to a blank on cell w % 16 that came from side w // 16
-    def slot(tile, z, q):
-        g, k = part[tile]
-        return (g, 0, rows[g][z]) if k == 0 else (g, z - q << 4 * k - 4, None)
+    # The kind of a pattern by its place, 128 more where the excess is odd. Written 256
+    # places at a time, when first asked for: a search sees less than half of them.
+    kinds = bytearray(2 * ODD)
+    raised = bytes(range(128, 256)) * 2
+
+    def fill(k):
+        a = k & ODD - 256
+        n = a >> 4
+        block = b''.join(map(row[a >> 20], numbers[n:n + 16]))
+        kinds[a:a + 256] = block
+        a |= ODD
+        kinds[a:a + 256] = block.translate(raised)
+        return kinds[k]
 
     near = [[q for q in (z - 4, z - 1, z + 1, z + 4)
              if 0 <= q < 16 and (q % 4 == z % 4 or q // 4 == z // 4)] for z in cells]
-    names = [(z, p) for z in sorted(cells, key=lambda z: (z // 4 + z % 4) % 2) for p in near[z] + [16]]
-    number = {name: w for w, name in enumerate(names)}
-    dark = sum((z // 4 + z % 4) % 2 == 0 for z, p in names)
-    step = {}
+    swap = [bytes([t if c == 0 else 0 if c == t else c for c in range(256)]) for t in range(16)]
+
+    # turns[w]: the ways on for the blank, w = 80 * (is the mirror the tight reading) + 5 * cell
+    # + side it came from. The tight reading is the larger one, and is looked at first.
+    turns = [[] for _ in range(160)]
     for z in cells:
-        for q in near[z]:
-            moves = [None]
-            for t in range(1, 16):
-                home = t - 1
+        for i, q in enumerate(near[z]):
+            side = 5 * q + near[q].index(z)
+            plain, mirror = [None], [None]
+            for home in range(15):
                 if z // 4 == q // 4:
                     away = abs(home % 4 - z % 4) > abs(home % 4 - q % 4)
                 else:
                     away = abs(home // 4 - z // 4) > abs(home // 4 - q // 4)
-                g, d, r = slot(t, z, q)
-                h, e, s = slot(flip[home] + 1, flip[z], flip[q])
-                moves.append((g, d, r, parity[16 * away + q], h + 3, e, s, parity[16 * away + flip[q]], away))
-            step[z, q] = q, number[q, z], moves
-    turns = [[step[z, q] for q in near[z] if q != p] for z, p in names]
-    swap = [bytes([t if c == 0 else 0 if c == t else c for c in range(256)]) for t in cells]
-    goal = bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0])
+                g, k = part[home + 1]
+                h, m = part[flip[home] + 1]
+                d = (z ^ q) << 4 * k | ODD * away
+                e = (flip[z] ^ flip[q]) << 4 * m | ODD * away
+                plain.append((g, d, h + 3, e, side, swap[home + 1]))
+                mirror.append((h + 3, e, g, d, side + 80, swap[home + 1]))
+            for p in range(5):
+                if p != i:
+                    turns[5 * z + p].append((q, falls[q], falls[flip[q]], plain))
+                    turns[5 * z + p + 80].append((q, falls[flip[q]], falls[q], mirror))
+    dark = [(w % 80 // 5 // 4 + w % 80 // 5 % 4) % 2 == 0 for w in range(160)]
+    goal = bytes([*range(1, 16), 0])
 
     folder = os.environ.get('MAKEFUN_INPUT_DIR', '/input')
     name = next(n for n in os.listdir(folder) if n.endswith('.in'))
     with open(os.path.join(folder, name), 'rb') as f:
-        numbers = bytes(map(int, f.read().split()))
+        given = bytes(map(int, f.read().split()))
     answers = []
-    for start in range(0, len(numbers), 16):
-        board = numbers[start:start + 16]
+    for start in range(0, len(given), 16):
+        board = given[start:start + 16]
         z = board.index(0)
-        slots = []
-        loose = 0  # how far the first reading lies below the second, in steps of two moves
+        # A node: the six places, moves made, board, w, slack. The slack is how far the
+        # looser reading lies below the tight one, in steps of two moves.
+        node = []
+        slack = 0
         for mirrored in (0, 1):
             for g, group in enumerate(groups):
-                if mirrored:
-                    where = [flip[board.index(flip[t - 1] + 1)] for t in group]
-                else:
-                    where = [board.index(t) for t in group]
-                n = 65536 * g + where[1] + 16 * where[2] + 256 * where[3] + 4096 * where[4]
-                r = rows[g][where[0]]
-                odd = parity[flip[z] if mirrored else z][r[high[n]][low[n]]]
-                b = first[g] + where[0] * len(r) + high[n]
-                excess = text[least + b // 3 * 120 + low[n]] - 32 >> 2 * (b % 3) & 3
-                if (excess ^ odd) & 1:
+                k = g << 20
+                for i, t in enumerate(group):
+                    k |= (flip[board.index(flip[t - 1] + 1)] if mirrored else board.index(t)) << 4 * i
+                n = numbers[k >> 4]
+                i = first[g] - 393216 + 16 * (120 * (n >> 8) + (n & 255)) + (k & 15)
+                excess = text[least + i // 3] - 32 >> 2 * (i % 3) & 3
+                if (excess ^ parity[flip[z] if mirrored else z][text[393216 + i]]) & 1:
                     excess += 1
-                loose += excess if mirrored else -excess
-                slots.append((n, r, odd))
-        # A node: moves made, board, blank and where it came from, loose, the six pattern places.
-        stack = [(0, board, number[z, 16], loose, slots)]
+                slack += excess if mirrored else -excess
+                node.append(k | ODD * (excess & 1))
+        stack = [node + [0, board, 5 * z + 4 + 80 * (slack > 0), abs(slack)]]
         later = [[] for _ in range(99)]
         seen = set()
         ripe = []
         while True:
             if stack:
                 node = stack.pop()
-            elif ripe:  # a move that rose above the last layer fits this one, whatever it did
-                (made, board, w, loose, slots), (q, w2, moves) = ripe.pop()
-                t = board[q]
-                g, d, r, odds, h, e, s, evens, away = moves[t]
-                n, a, c = slots[g]
-                m, b, f = slots[h]
-                n += d
-                m += e
-                a = r or a
-                b = s or b
-                x = odds[a[high[n]][low[n]]]
-                y = evens[b[high[m]][low[m]]]
-                slots = slots[:]
-                slots[g] = n, a, x ^ away
-                slots[h] = m, b, y ^ away
-                node = made + 1, board.translate(swap[t]), w2, loose + (x == c) - (y == f), slots
+            elif ripe:  # moves too long for the last layer fit this one, whatever they did
+                node = ripe.pop()
+                board = node[7]
+                slack = node[9]
+                for q, tight, other, moves in turns[node[8]]:
+                    g, d, h, e, w, change = moves[board[q]]
+                    k = node[g] ^ d
+                    m = node[h] ^ e
+                    x = tight[kinds[k] or fill(k)]
+                    y = other[kinds[m] or fill(m)]
+                    if x and (y or slack):
+                        continue  # done in the last layer
+                    fresh = node[:]
+                    fresh[g] = k if x else k ^ ODD
+                    fresh[h] = m if y else m ^ ODD
+                    fresh[6] += 1
+                    fresh[7] = board.translate(change)
+                    if x:  # only the other reading rose, so now it is the tight one
+                        fresh[8] = w + 80 if w < 80 else w - 80
+                        fresh[9] = 1
+                    else:
+                        fresh[8] = w
+                        fresh[9] = slack + y
+                    stack.append(fresh)
+                continue
             else:  # next layer, two moves longer, the nodes nearest home first
-                ripe = [entry for entries in later for entry in entries]
+                ripe = [node for nodes in later for node in nodes]
                 later = [[] for _ in range(99)]
                 continue
-            made, board, w, loose, slots = node
-            if w < dark:
+            board = node[7]
+            w = node[8]
+            if dark[w]:
                 if board in seen:
                     continue
                 seen.add(board)
                 if board == goal:
                     break
-            for turn in turns[w]:
-                q, w2, moves = turn
-                t = board[q]
-                g, d, r, odds, h, e, s, evens, away = moves[t]
-                n, a, c = slots[g]
-                n += d
-                if r:
-                    a = r
-                x = odds[a[high[n]][low[n]]]
-                if x == c or loose > 0:
-                    m, b, f = slots[h]
-                    m += e
-                    if s:
-                        b = s
-                    y = evens[b[high[m]][low[m]]]
-                    if y == f or loose < 0:
-                        fresh = slots[:]
-                        fresh[g] = n, a, x ^ away
-                        fresh[h] = m, b, y ^ away
-                        stack.append((made + 1, board.translate(swap[t]), w2, loose + (x == c) - (y == f), fresh))
+            made = node[6]
+            later[made].append(node)
+            made += 1
+            for q, tight, other, moves in turns[w]:
+                g, d, h, e, w, change = moves[board[q]]
+                k = node[g] ^ d
+                if tight[kinds[k] or fill(k)]:
+                    m = node[h] ^ e
+                    if other[kinds[m] or fill(m)]:
+                        fresh = node[:]
+                    elif node[9]:
+                        m ^= ODD
+                        fresh = node[:]
+                        fresh[9] -= 1
+                    else:
                         continue
-                later[made].append((node, turn))
-        answers.append(made)
+                    fresh[g] = k
+                    fresh[h] = m
+                    fresh[6] = made
+                    fresh[7] = board.translate(change)
+                    fresh[8] = w
+                    stack.append(fresh)
+        answers.append(node[6])
 
     folder = os.environ.get('MAKEFUN_OUTPUT_DIR', '/output')
     with open(os.path.join(folder, name[:-3] + '.out'), 'wb') as f:
